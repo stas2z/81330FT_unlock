@@ -71,7 +71,7 @@ python unlock_81330ft.py --check
 6. Disable debug and print the final status.
 
 The method came from the 4PDA community tool for this model; this repository is an
-independent cross-platform implementation of the same steps.
+independent cross-platform implementation of the same verified steps.
 
 ## License
 

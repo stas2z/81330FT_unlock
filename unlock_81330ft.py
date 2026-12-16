@@ -214,12 +214,16 @@ class Modem:
 
     def wait_reset(self):
         time.sleep(8)
+        went_down = False
         for _ in range(20):
             try:
                 self.get("restore_flag", timeout=2)
             except Exception:
+                went_down = True
                 break
             time.sleep(2)
+        if not went_down:
+            return False
         return self.wait_web(180)
 
     def set_lan(self, ip, mask, start, end, lease):
@@ -283,7 +287,7 @@ class Adb:
         return None
 
     def _docker_cmd(self):
-        if os.name == "nt" or not shutil.which("docker"):
+        if platform.system() != "Linux" or not shutil.which("docker"):
             return None
         try:
             subprocess.run(
@@ -336,10 +340,6 @@ class Adb:
 
     def setup(self):
         if self.cmd:
-            try:
-                self._run(["kill-server"], timeout=15)
-            except Exception:
-                pass
             try:
                 out = self._run(["devices"], timeout=15)
                 if re.search(r"\tdevice\s*$", out, re.M) and "uid=0" in self._run(
