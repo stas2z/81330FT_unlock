@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-81330FT_unlock — unlock the MTS 81330FT (ZXIC ZX297520V3 / ZTE MF910W).
+81330FT_unlock: unlock the MTS 81330FT (ZXIC ZX297520V3 / ZTE MF910W).
 
 The tool does NOT generate or ask for an NCK. It unlocks the modem by:
   1. enabling debug/ADB through the stock web UI (SET_DEVICE_MODE),
@@ -9,7 +9,7 @@ The tool does NOT generate or ask for an NCK. It unlocks the modem by:
   3. remounting / rw, pushing the file, verifying it on the device,
   4. running `nv restore` and rebooting,
   5. performing a factory reset so NV is rebuilt from the patched defaults,
-  6. restoring LAN 192.168.42.1/24 (optional) and disabling debug.
+  6. disabling debug.
 
 It never touches IMEI or TTL.
 
@@ -44,12 +44,6 @@ NEW = "no"
 MODEL_PREFIX = "81330FT"
 ADB_IMAGE = os.environ.get("ADB_IMAGE", "mts-adb")
 HOSTS = ("192.168.42.1", "192.168.1.1", "192.168.0.1")
-
-LAN_IP = "192.168.42.1"
-LAN_MASK = "255.255.255.0"
-DHCP_START = "192.168.42.100"
-DHCP_END = "192.168.42.200"
-DHCP_LEASE = 24
 
 
 class Log:
@@ -225,31 +219,6 @@ class Modem:
         if not went_down:
             return False
         return self.wait_web(180)
-
-    def set_lan(self, ip, mask, start, end, lease):
-        self.login()
-        r = self.set_json(
-            {
-                "isTest": "false",
-                "goformId": "DHCP_SETTING",
-                "lanIp": ip,
-                "lanNetmask": mask,
-                "lanDhcpType": "SERVER",
-                "dhcpStart": start,
-                "dhcpEnd": end,
-                "dhcpLease": str(lease),
-                "dhcp_reboot_flag": "1",
-            }
-        )
-        if r.get("result") != "success":
-            raise RuntimeError("LAN setting failed: %s" % (r,))
-        deadline = time.time() + 120
-        while time.time() < deadline:
-            if self.find_host() and self.host == ip:
-                self.log("LAN restored: %s/24" % ip)
-                return
-            time.sleep(3)
-        raise RuntimeError("modem did not come up on %s" % ip)
 
 
 class Adb:
@@ -446,70 +415,6 @@ def patch_config(src, dst):
     return len(data), len(new), before
 
 
-def set_default_route(log):
-    if platform.system() != "Linux":
-        log("--default-route is only implemented for Linux/NetworkManager.")
-        return
-    try:
-        route = subprocess.run(
-            ["ip", "route", "get", "192.168.42.1"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            encoding="utf-8",
-            errors="replace",
-            check=True,
-        ).stdout
-    except Exception as e:
-        log("Cannot detect modem interface: %s" % e)
-        return
-    m = re.search(r"\bdev\s+(\S+)", route)
-    if not m:
-        log("Modem route not found; skipping default-route change.")
-        return
-    dev = m.group(1)
-    try:
-        out = subprocess.run(
-            ["nmcli", "-t", "-f", "UUID,DEVICE", "connection", "show", "--active"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            encoding="utf-8",
-            errors="replace",
-            check=True,
-        ).stdout
-    except Exception as e:
-        log("nmcli failed: %s" % e)
-        return
-    uuid = None
-    for line in out.splitlines():
-        parts = line.split(":", 1)
-        if len(parts) == 2 and parts[1] == dev:
-            uuid = parts[0]
-            break
-    if not uuid:
-        log("No active NetworkManager profile for %s; skipping." % dev)
-        return
-    subprocess.run(
-        [
-            "nmcli",
-            "connection",
-            "modify",
-            uuid,
-            "ipv4.never-default",
-            "no",
-            "ipv4.ignore-auto-dns",
-            "no",
-        ],
-        check=False,
-    )
-    subprocess.run(
-        ["nmcli", "connection", "up", uuid],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    log("NetworkManager profile %s: never-default=no, DNS from modem." % uuid)
-
-
 def parse_args():
     p = argparse.ArgumentParser(
         description=(
@@ -521,8 +426,6 @@ def parse_args():
             "  python3 unlock_81330ft.py --check\n"
             "  python3 unlock_81330ft.py\n"
             "  python3 unlock_81330ft.py --yes\n"
-            "  python3 unlock_81330ft.py --keep-stock-lan\n"
-            "  python3 unlock_81330ft.py --default-route\n"
             "  python3 unlock_81330ft.py --disable-debug\n"
             "\n"
             "Windows: put adb.exe (+ AdbWinApi.dll, AdbWinUsbApi.dll) next to\n"
@@ -532,9 +435,6 @@ def parse_args():
     p.add_argument("--check", action="store_true", help="read-only status, change nothing")
     p.add_argument("--yes", "-y", action="store_true", help="do not ask for confirmation")
     p.add_argument("--disable-debug", action="store_true", help="only disable debug/ADB and reboot")
-    p.add_argument("--keep-stock-lan", action="store_true", help="do not restore 192.168.42.1/24")
-    p.add_argument("--default-route", action="store_true", help="make the modem the default route (Linux/NM)")
-    p.add_argument("--force", action="store_true", help="skip the model check")
     p.add_argument("--adb", help="path to adb/adb.exe")
     p.add_argument(
         "--workdir",
@@ -564,9 +464,9 @@ def main():
             "wa_inner_version"
         ).get("wa_inner_version")
         log("Firmware: %s" % (ver or "?"))
-        if not (ver or "").startswith(MODEL_PREFIX) and not args.force:
+        if not (ver or "").startswith(MODEL_PREFIX):
             raise RuntimeError(
-                "This is not an %s device (firmware: %s). Use --force to override."
+                "This is not an %s device (firmware: %s)."
                 % (MODEL_PREFIX, ver or "?")
             )
 
@@ -588,8 +488,7 @@ This will:
   2. patch %s=%s -> %s
   3. remount rw, push, verify, nv restore, reboot
   4. factory reset (modem settings will be erased)
-  5. %s
-  6. disable debug
+  5. disable debug
 
 IMEI and TTL are not touched. Workdir: %s
 """
@@ -598,9 +497,6 @@ IMEI and TTL are not touched. Workdir: %s
                 KEY,
                 OLD,
                 NEW,
-                "keep stock LAN"
-                if args.keep_stock_lan
-                else "restore LAN to 192.168.42.1/24",
                 workdir,
             )
         )
@@ -689,17 +585,11 @@ IMEI and TTL are not touched. Workdir: %s
         if not modem.find_host():
             raise RuntimeError("Modem not found after factory reset.")
 
-        if not args.keep_stock_lan:
-            modem.set_lan(LAN_IP, LAN_MASK, DHCP_START, DHCP_END, DHCP_LEASE)
-
         log("Disabling debug...")
         modem.disable_debug()
         if not modem.find_host():
             raise RuntimeError("Modem not found after disabling debug.")
         modem.status()
-
-        if args.default_route:
-            set_default_route(log)
 
         log("Done.")
         return 0
